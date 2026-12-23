@@ -108,9 +108,10 @@ consent page and privacy wording say so; never write "end-to-end".
   per hashed caller address; unused registrations purged after 7 days.
 - **Same-origin only** for Allow/Cancel and Stop (Origin must equal `mailboxOrigin`), plus the
   owner's cookie session (`signedInOwner` refuses bearer tokens).
-- **Known gap**: the o-originals apps are served from the oriva.io origin (`vercel.json`), so a
-  script in one of them could post Allow as the signed-in owner. Moving those apps to their own
-  origin, and emailing the owner when an agent connects, is o-core#2071.
+- **A new connection is e-mailed to its owner** (o-core#2071): `exchangeCode` calls `onConnected` once the
+  connection exists; the token route then runs `lib/mailbox/connectNotice.ts` with `after()`, which calls the
+  `mailbox-connect-notice` function. A failed e-mail never fails the connection, and no address is logged.
+- A page on another address cannot frame `/oauth` (`frame-ancestors 'self'`): `REQUEST_ORIGIN_PATTERN.md`.
 
 ## Traps
 

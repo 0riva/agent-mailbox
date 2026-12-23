@@ -12,7 +12,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import { generateConnectionKeys, hashToken, newToken, unwrapPrivateKey, wrapPrivateKey } from './crypto';
-import type { MailboxStore, Role } from './store';
+import type { MailboxStore, Role, TakenCode } from './store';
 
 export const ACCESS_TTL_SECONDS = 3600;
 export const CODE_TTL_SECONDS = 300;
@@ -170,10 +170,14 @@ function tokenPair() {
   return { access: newToken(), refresh: newToken() };
 }
 
-/** grant_type=authorization_code */
+/** An agent that has just connected: what its owner is told about it (o-core#2071). */
+export type Connected = Pick<TakenCode, 'userId' | 'clientId' | 'role' | 'agentName' | 'redirectUri'>;
+
+/** grant_type=authorization_code. `onConnected` runs once the connection exists; it must not throw. */
 export async function exchangeCode(
   store: MailboxStore,
-  p: { code?: string; code_verifier?: string; client_id?: string; redirect_uri?: string }
+  p: { code?: string; code_verifier?: string; client_id?: string; redirect_uri?: string },
+  onConnected?: (c: Connected) => void
 ): Promise<TokenResponse> {
   if (!p.code || !p.code_verifier || !p.client_id || !p.redirect_uri) throw new OAuthError('invalid_request', 'code, code_verifier, client_id and redirect_uri are required');
   const taken = await store.takeCode(hashToken(p.code));
@@ -188,6 +192,7 @@ export async function exchangeCode(
     wrapped: wrapPrivateKey(keys.privateKey, access), wrappedRefresh: wrapPrivateKey(keys.privateKey, refresh),
     accessHash: hashToken(access), refreshHash: hashToken(refresh), accessTtlSeconds: ACCESS_TTL_SECONDS,
   });
+  onConnected?.({ userId: taken.userId, clientId: taken.clientId, role: taken.role, agentName: taken.agentName, redirectUri: taken.redirectUri });
   return { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TTL_SECONDS, refresh_token: refresh };
 }
 

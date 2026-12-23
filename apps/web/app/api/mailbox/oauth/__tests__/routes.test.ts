@@ -15,6 +15,11 @@ import { memoryStore } from '../../../../../lib/mailbox/__tests__/helpers/memory
 let mockStore = memoryStore().store;
 let mockOwner: { userId: string } | { error: Response } = { userId: '02069000-0000-4000-8000-00000000000a' };
 
+// Work the route leaves for after its answer waits here until a test runs it.
+const mockAfter: Array<() => Promise<unknown>> = [];
+jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: (work: () => Promise<unknown>) => { mockAfter.push(work); } }));
+const mockNotice = jest.fn(async (..._args: unknown[]) => true);
+jest.mock('../../../../../lib/mailbox/connectNotice', () => ({ sendConnectNotice: (...args: unknown[]) => mockNotice(...args) }));
 jest.mock('../../../_lib/serviceRoleClient', () => ({ serviceRoleClient: () => ({}) }));
 jest.mock('../../../../../lib/mailbox/store', () => ({ rpcStore: () => mockStore }));
 jest.mock('../../../../../lib/agents/signedInOwner', () => ({ signedInOwner: async () => mockOwner }));
@@ -38,6 +43,8 @@ function pkce() {
 
 beforeEach(() => {
   mockStore = memoryStore().store;
+  mockNotice.mockClear();
+  mockAfter.length = 0;
   mockOwner = { userId: '02069000-0000-4000-8000-00000000000a' };
   delete process.env.ORIVA_MAILBOX_ORIGIN;
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -153,6 +160,19 @@ describe('token', () => {
     const r = await token(form(`${ORIGIN}/api/mailbox/oauth/token`, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token }));
     expect(r.status).toBe(200);
     expect((await r.json()).access_token).not.toBe(tokens.access_token);
+  });
+
+  it('tells the owner once when an agent connects, and not when it only refreshes (o-core#2071)', async () => {
+    const { res, client_id, verifier } = await approved();
+    const code = new URL((await res.json()).redirectTo).searchParams.get('code')!;
+    const args = { grant_type: 'authorization_code', code, code_verifier: verifier, client_id, redirect_uri: REDIRECT };
+    const tokens = await (await token(form(`${ORIGIN}/api/mailbox/oauth/token`, args))).json();
+    await token(form(`${ORIGIN}/api/mailbox/oauth/token`, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token }));
+    await token(form(`${ORIGIN}/api/mailbox/oauth/token`, args)); // the code again: refused, so nothing connected
+    expect(mockNotice).not.toHaveBeenCalled(); // the agent had its answers first
+    await Promise.all(mockAfter.map((work) => work()));
+    expect(mockNotice).toHaveBeenCalledTimes(1);
+    expect(mockNotice.mock.calls[0]![2]).toEqual({ userId: '02069000-0000-4000-8000-00000000000a', clientId: client_id, role: 'worker', agentName: null, redirectUri: REDIRECT });
   });
 
   it('answers invalid_grant for a bad code', async () => {
