@@ -15,11 +15,12 @@ import { registerClient } from '../../../lib/mailbox/oauth';
 let mockStore = memoryStore().store;
 let mockUser: { id: string; email?: string; is_anonymous?: boolean } | null = { id: 'u1', email: 'gavriel@example.com' };
 
+let mockAccess: () => unknown = () => ({ data: { agents: { access: true } } });
 jest.mock('../ConsentClient', () => ({ ConsentClient: () => null }));
 jest.mock('../../api/_lib/serviceRoleClient', () => ({ serviceRoleClient: () => ({}) }));
 jest.mock('../../../lib/mailbox/store', () => ({ rpcStore: () => mockStore }));
 jest.mock('../../../lib/supabase-auth-server', () => ({
-  createViewerServerClient: async () => ({ auth: { getUser: async () => ({ data: { user: mockUser } }) } }),
+  createViewerServerClient: async () => ({ rpc: async () => mockAccess(), auth: { getUser: async () => ({ data: { user: mockUser } }) } }),
 }));
 jest.mock('next/headers', () => ({ headers: async () => new Map([['host', 'oriva.io'], ['x-forwarded-proto', 'https']]) }));
 
@@ -33,6 +34,7 @@ async function query(overrides: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
+  mockAccess = () => ({ data: { agents: { access: true } } });
   mockStore = memoryStore().store;
   mockUser = { id: 'u1', email: 'gavriel@example.com' };
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -69,4 +71,20 @@ it('hands a signed-in owner the validated request and the return host', async ()
   const el = await Page({ searchParams: Promise.resolve({ ...q, extra: 'ignored' }) });
   expect(el.props).toMatchObject({ state: 'ready', agentName: 'Claude', returnHost: 'claude.ai', verified: true, local: false, account: 'g***@example.com' });
   expect(el.props.request).toEqual({ client_id: q.client_id, redirect_uri: REDIRECT, code_challenge: q.code_challenge, state: 'xyz' });
+});
+
+it('offers plans only to an account that has the Business Agents, and says what the connection replaces (o-core#2185)', async () => {
+  mockStore = { ...mockStore, sameApp: async () => [{ agentName: 'Claude', anyName: false, passesWork: true }] };
+  let el = await Page({ searchParams: Promise.resolve(await query()) });
+  expect(el.props).toMatchObject({ hasPlans: true, connected: [{ agentName: 'Claude', anyName: false, passesWork: true }] });
+  mockAccess = () => ({ data: { agents: { access: false } } });
+  el = await Page({ searchParams: Promise.resolve(await query()) });
+  expect(el.props.hasPlans).toBe(false);
+});
+
+it('still lets the owner connect when neither could be read', async () => {
+  mockAccess = () => { throw new Error('down'); };
+  mockStore = { ...mockStore, sameApp: async () => { throw new Error('down'); } };
+  const el = await Page({ searchParams: Promise.resolve(await query()) });
+  expect(el.props).toMatchObject({ state: 'ready', hasPlans: false, connected: [] });
 });

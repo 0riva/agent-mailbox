@@ -87,7 +87,7 @@ describe('discovery and the checks 2026-07-28 requires', () => {
     expect(r.resultType).toBe('complete');
     expect(r.supportedVersions).toEqual([MODERN_VERSION]);
     expect(r.capabilities.extensions).toEqual({ 'io.modelcontextprotocol/tasks': {}, 'io.modelcontextprotocol/skills': {} });
-    expect(r._meta['io.modelcontextprotocol/serverInfo'].name).toBe('oriva-agent-mailbox');
+    expect(r._meta['io.modelcontextprotocol/serverInfo'].name).toBe('oriva');
     expect(r.instructions).toMatch(/hand out work/);
   });
 

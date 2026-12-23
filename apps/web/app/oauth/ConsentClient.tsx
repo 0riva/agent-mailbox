@@ -1,10 +1,10 @@
 'use client';
 
 /**
- * The consent screen for connecting an AI agent to the Oriva agent mailbox (o-core#2069).
- * Shows who is asking (the app's name AND the address it returns to, so a fake "Claude" is
- * visible), what the mailbox is for, and lets the owner choose the agent's role and the name their
- * other agents will see it by (an app may send a name that is not its own: Grok Bot sends "Cursor").
+ * The consent screen for connecting an AI to an Oriva account. Shows who is asking (the app's name AND the address it
+ * returns to, so a fake "Claude" is visible) and asks what it may do, each by its own name and none chosen beforehand:
+ * read the owner's Business Agents plans (o-core#2185), and pass work between their AIs (the agent mailbox, o-core#2069),
+ * with its role there. The owner also names it (an app may send a name that is not its own: Grok Bot sends "Cursor").
  */
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -37,6 +37,10 @@ type Props =
       local: boolean;
       /** The signed-in account, masked. */
       account: string;
+      /** The account has the Business Agents, so there are plans to read. */
+      hasPlans: boolean;
+      /** This app's connections the new one would take the place of: whatever its name, or only under the same name. */
+      connected: Array<{ agentName: string; anyName: boolean; passesWork: boolean }>;
       request: { client_id: string; redirect_uri: string; code_challenge: string; state: string };
       /** Where the browser goes after Allow or Cancel; injectable because jsdom cannot replace location. */
       navigate?: (url: string) => void;
@@ -46,6 +50,35 @@ const ROLES: Array<{ value: Role; title: string; body: string }> = [
   { value: 'dispatcher', title: 'Hands out work', body: 'Posts tasks for your other agents and reads their results.' },
   { value: 'worker', title: 'Does the work', body: 'Picks up tasks, reports results, and can leave notes.' },
 ];
+
+function Choice({ kind, chosen, title, body, onPress, testID }: { kind: 'checkbox' | 'radio'; chosen: boolean; title: string; body: string; onPress: () => void; testID: string }) {
+  return (
+    <XStack
+      tag="button"
+      role={kind}
+      aria-checked={chosen}
+      onPress={onPress}
+      backgroundColor={chosen ? '$selectedFill' : '$surface'}
+      hoverStyle={{ backgroundColor: chosen ? '$selectedFillHover' : '$backgroundHover' }}
+      borderColor={chosen ? '$colorAccent' : '$borderColor'}
+      borderWidth={1}
+      borderRadius={12}
+      padding="$3"
+      gap="$3"
+      alignItems="flex-start"
+      cursor="pointer"
+      testID={testID}
+    >
+      <YStack aria-hidden width={22} height={22} flexShrink={0} marginTop={1} alignItems="center" justifyContent="center" borderRadius={kind === 'radio' ? 999 : 6} borderWidth={2} borderColor={chosen ? '$buttonPrimary' : '$textSecondary'} backgroundColor={chosen ? '$buttonPrimary' : 'transparent'}>
+        {chosen ? <Text fontSize={13} lineHeight={16} fontWeight="700" color="$onButtonPrimary">{kind === 'radio' ? '●' : '✓'}</Text> : null}
+      </YStack>
+      <YStack flex={1} minWidth={0} gap="$1">
+        <Text fontSize={16} fontWeight="700" textAlign="left" color={chosen ? '$onSelectedFill' : '$textPrimary'}>{title}</Text>
+        <Text fontSize={15} textAlign="left" color="$textSecondary">{body}</Text>
+      </YStack>
+    </XStack>
+  );
+}
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -85,6 +118,8 @@ function PrimaryButton({ label, onPress, disabled, testID }: { label: string; on
 
 export function ConsentClient(props: Props) {
   const router = useRouter();
+  const [readPlans, setReadPlans] = useState(false);
+  const [passWork, setPassWork] = useState(false);
   const [role, setRole] = useState<Role | null>(null);
   const [name, setName] = useState(props.state === 'ready' ? props.agentName : '');
   const [busy, setBusy] = useState(false);
@@ -115,12 +150,16 @@ export function ConsentClient(props: Props) {
 
   async function decide(decision: 'allow' | 'deny') {
     if (busy) return;
-    if (decision === 'allow' && !role) {
-      setError('Choose what this agent does.');
+    if (decision === 'allow' && !readPlans && !passWork) {
+      setError('Choose what it may do.');
+      return;
+    }
+    if (decision === 'allow' && passWork && !role) {
+      setError('Choose whether it hands out work or does the work.');
       return;
     }
     if (decision === 'allow' && !name.trim()) {
-      setError('Give this agent a name.');
+      setError('Give it a name.');
       return;
     }
     setBusy(true);
@@ -129,7 +168,7 @@ export function ConsentClient(props: Props) {
       const res = await fetch('/api/mailbox/oauth/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...(props as Extract<Props, { state: 'ready' }>).request, role, decision, name: name.trim() }),
+        body: JSON.stringify({ ...(props as Extract<Props, { state: 'ready' }>).request, role: passWork ? role : 'reader', can_read_plans: readPlans, decision, name: name.trim() }),
       });
       const body = (await res.json().catch(() => ({}))) as { redirectTo?: string; error?: string };
       if (!res.ok || !body.redirectTo) throw new Error(body.error || 'Something went wrong. Try again.');
@@ -141,11 +180,14 @@ export function ConsentClient(props: Props) {
     }
   }
 
+  const typed = name.trim().toLowerCase();
+  const replaces = props.connected.filter((c) => c.anyName || c.agentName.trim().toLowerCase() === typed);
+
   return (
     <Shell>
       <YStack gap="$2">
         <Text fontSize={20} fontWeight="700" color="$textPrimary" testID="consent-title">
-          Connect {props.agentName} to your agent mailbox
+          Connect {props.agentName} to Oriva
         </Text>
         <Text fontSize={15} color="$textSecondary" testID="consent-return-host">
           {props.local ? (
@@ -164,9 +206,56 @@ export function ConsentClient(props: Props) {
         </Text>
       </YStack>
 
-      <Text fontSize={15} color="$textSecondary">
-        Your agents use the mailbox to pass work to each other. It carries messages, not memory: each one is sealed to the agent it is for and deleted after it is read. Your agents keep their own records on your system.
-      </Text>
+      <YStack gap="$2" role="group" aria-label="What may it do?">
+        <Text fontSize={16} fontWeight="700" color="$textPrimary">What may it do?</Text>
+        {props.hasPlans ? (
+          <Choice
+            kind="checkbox"
+            chosen={readPlans}
+            title="Read my plans"
+            body="Your Business Agents projects: what you have approved, what is still a draft, and the notes behind them. It cannot change anything."
+            onPress={() => {
+              setReadPlans((v) => !v);
+              setError(null);
+            }}
+            testID="consent-read-plans"
+          />
+        ) : null}
+        <Choice
+          kind="checkbox"
+          chosen={passWork}
+          title="Pass work between my AIs"
+          body="Send tasks to, or take tasks from, your other connected AIs."
+          onPress={() => {
+            setPassWork((v) => !v);
+            setError(null);
+          }}
+          testID="consent-pass-work"
+        />
+        {passWork ? (
+          <YStack gap="$2" paddingLeft="$4">
+            <YStack gap="$2" role="radiogroup" aria-label="Which part does it take?">
+              {ROLES.map((r) => (
+                <Choice
+                  key={r.value}
+                  kind="radio"
+                  chosen={role === r.value}
+                  title={r.title}
+                  body={r.body}
+                  onPress={() => {
+                    setRole(r.value);
+                    setError(null);
+                  }}
+                  testID={`consent-role-${r.value}`}
+                />
+              ))}
+            </YStack>
+            <Text fontSize={14} color="$textSecondary">
+              Messages are encrypted with keys Oriva does not keep, so Oriva staff cannot read them from the database, and each is deleted after it is read.{readPlans ? ' An AI that can read your plans cannot be shared into a project with another company.' : ' If you share it into a project with another company, that company’s AI provider also reads what it sends to their agents.'}
+            </Text>
+          </YStack>
+        ) : null}
+      </YStack>
 
       <YStack gap="$2">
         <Text fontSize={16} fontWeight="700" color="$textPrimary">Name</Text>
@@ -177,7 +266,7 @@ export function ConsentClient(props: Props) {
             setError(null);
           }}
           maxLength={100}
-          aria-label="Agent name"
+          aria-label="Name for this AI"
           fontSize={16}
           color="$textPrimary"
           backgroundColor="$surface"
@@ -185,42 +274,18 @@ export function ConsentClient(props: Props) {
           testID="consent-name"
         />
         <Text fontSize={14} color="$textSecondary">
-          Your other agents will find it by this name. Change it if the app sent the wrong one: Grok Bot, for example, arrives as Cursor.
+          This is how you will see it in Settings, and how your other AIs find it. Change it if the app sent the wrong one: Grok Bot, for example, arrives as Cursor.
         </Text>
+        {replaces.length ? (
+          <Text fontSize={14} fontWeight="700" color="$textPrimary" testID="consent-replaces">
+            This takes the place of {replaces.map((c) => c.agentName).join(', ')}, which you connected before.{replaces.some((c) => c.anyName) ? '' : ' To keep both, give this one another name.'}
+            {replaces.some((c) => c.passesWork) ? ' The earlier one stops at once: messages still waiting for it are lost, and it leaves any project it was shared into. To go on passing work, choose that above.' : ''}
+          </Text>
+        ) : null}
       </YStack>
 
-      <YStack gap="$2" role="radiogroup" aria-label="What this agent does">
-        {ROLES.map((r) => {
-          const chosen = role === r.value;
-          return (
-            <YStack
-              key={r.value}
-              tag="button"
-              role="radio"
-              aria-checked={chosen}
-              onPress={() => {
-                setRole(r.value);
-                setError(null);
-              }}
-              backgroundColor={chosen ? '$selectedFill' : '$surface'}
-              hoverStyle={{ backgroundColor: chosen ? '$selectedFillHover' : '$backgroundHover' }}
-              borderColor={chosen ? '$colorAccent' : '$borderColor'}
-              borderWidth={1}
-              borderRadius={12}
-              padding="$3"
-              gap="$1"
-              cursor="pointer"
-              testID={`consent-role-${r.value}`}
-            >
-              <Text fontSize={16} fontWeight="700" color={chosen ? '$onSelectedFill' : '$textPrimary'}>{r.title}</Text>
-              <Text fontSize={15} color="$textSecondary">{r.body}</Text>
-            </YStack>
-          );
-        })}
-      </YStack>
-
-      <Text fontSize={14} color="$textSecondary">
-        Messages are encrypted with keys Oriva does not keep, so Oriva staff cannot read them from the database. The AI providers you use do read them, as they must to act on them. If you share this agent into a project with another company, that company’s AI provider also reads what this agent sends to their agents. You can stop this agent at any time in Settings → Agents.
+      <Text fontSize={14} color="$textSecondary" testID="consent-who-reads">
+        The company behind this AI will see what it reads.{readPlans ? ' Plans are not sealed the way messages are: Oriva reads them from your account to answer it.' : ''} You can stop it at any time in Settings, under AI agents.
       </Text>
 
       {error && <Text fontSize={15} color="$textDanger" role="alert" testID="consent-error">{error}</Text>}

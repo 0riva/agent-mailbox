@@ -8,8 +8,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import type { MessageKind } from './crypto';
+import type { PlanNotes, PlanRows } from './plans';
 
-export type Role = 'dispatcher' | 'worker';
+/** What a connection does in the mailbox; a 'reader' takes no part in it and only reads plans (o-core#2185). */
+export type Role = 'dispatcher' | 'worker' | 'reader';
 
 export interface ClientRecord {
   clientName: string;
@@ -25,6 +27,7 @@ export interface TakenCode {
   expired: boolean;
   /** The name the owner chose on the Connect page; null = use the app's own name. */
   agentName: string | null;
+  canReadPlans: boolean;
 }
 
 export interface Caller {
@@ -35,6 +38,8 @@ export interface Caller {
   publicKey: Buffer;
   wrapped: Buffer;
   expired: boolean;
+  /** The owner allowed it to read their Business Agents plans. */
+  canReadPlans: boolean;
 }
 
 export interface RefreshRecord {
@@ -51,6 +56,7 @@ export interface NewConnection {
   role: Role;
   /** Null = the app's own name. */
   agentName: string | null;
+  canReadPlans: boolean;
   publicKey: Buffer;
   wrapped: Buffer;
   wrappedRefresh: Buffer;
@@ -125,9 +131,12 @@ export type WithdrawOutcome = 'withdrawn' | 'answered' | 'not_found';
 export interface MailboxStore {
   registerClient(clientId: string, name: string, redirectUris: string[]): Promise<void>;
   client(clientId: string): Promise<ClientRecord | null>;
-  createCode(c: { codeHash: Buffer; clientId: string; userId: string; role: Role; redirectUri: string; challenge: string; ttlSeconds: number; agentName: string | null }): Promise<void>;
+  createCode(c: { codeHash: Buffer; clientId: string; userId: string; role: Role; redirectUri: string; challenge: string; ttlSeconds: number; agentName: string | null; canReadPlans: boolean }): Promise<void>;
   takeCode(codeHash: Buffer): Promise<TakenCode | null>;
+  /** Connects, taking the place of the connection this app had (`sameApp`). */
   connect(c: NewConnection): Promise<string>;
+  /** The owner's connections a new one from this app replaces: any name, or only under the same name. */
+  sameApp(userId: string, clientId: string): Promise<Array<{ agentName: string; anyName: boolean; passesWork: boolean }>>;
   byAccess(accessHash: Buffer): Promise<Caller | null>;
   byRefresh(refreshHash: Buffer): Promise<RefreshRecord | null>;
   rotate(r: Rotation): Promise<boolean>;
@@ -152,6 +161,13 @@ export interface MailboxStore {
   /** Whether a task addressed to this agent was withdrawn by the agent that gave it. */
   taskWithdrawn(connectionId: string, taskId: string): Promise<boolean>;
   overview(userId: string): Promise<unknown>;
+  /** The owner's connections that read plans, which is why they cannot be shared into a company project. */
+  planReaders(userId: string): Promise<string[]>;
+  // Reading plans (o-core#2185). Each refuses a connection that is stopped, not allowed, or whose subscription ended.
+  plans(connectionId: string): Promise<Array<{ id: string; title: string | null; changedAt: string }>>;
+  /** Null when it is not one of the owner's Business Agents projects. Records that this connection read it. */
+  planRows(connectionId: string, planId: string, notesPerSource: number, runs: number): Promise<PlanRows | null>;
+  planNotes(connectionId: string, entryIds: string[], base: { id: string; path: string } | null): Promise<PlanNotes>;
   // Shared projects (o-core#2142): agents of other companies, reached only inside a project.
   projectPeers(connectionId: string): Promise<ProjectPeer[]>;
   postInProject(m: NewMessage & { projectId: string }): Promise<void>;
@@ -190,29 +206,34 @@ export function rpcStore(db: SupabaseClient): MailboxStore {
       await call('mailbox_create_code', {
         p_code_hash: hex(c.codeHash), p_client_id: c.clientId, p_user_id: c.userId, p_role: c.role,
         p_redirect_uri: c.redirectUri, p_challenge: c.challenge, p_ttl_seconds: c.ttlSeconds, p_agent_name: c.agentName,
+        p_can_read_plans: c.canReadPlans,
       });
     },
     async takeCode(codeHash) {
-      const row = first(await call<Array<{ client_id: string; user_id: string; role: Role; redirect_uri: string; code_challenge: string; expired: boolean; agent_name: string | null }>>(
+      const row = first(await call<Array<{ client_id: string; user_id: string; role: Role; redirect_uri: string; code_challenge: string; expired: boolean; agent_name: string | null; can_read_plans: boolean }>>(
         'mailbox_take_code', { p_code_hash: hex(codeHash) }
       ));
       return row
-        ? { clientId: row.client_id, userId: row.user_id, role: row.role, redirectUri: row.redirect_uri, codeChallenge: row.code_challenge, expired: row.expired, agentName: row.agent_name ?? null }
+        ? { clientId: row.client_id, userId: row.user_id, role: row.role, redirectUri: row.redirect_uri, codeChallenge: row.code_challenge, expired: row.expired, agentName: row.agent_name ?? null, canReadPlans: row.can_read_plans === true }
         : null;
     },
     async connect(c) {
       return call<string>('mailbox_connect', {
         p_user_id: c.userId, p_client_id: c.clientId, p_role: c.role, p_public_key: hex(c.publicKey), p_wrapped: hex(c.wrapped),
         p_wrapped_refresh: hex(c.wrappedRefresh), p_access_hash: hex(c.accessHash), p_refresh_hash: hex(c.refreshHash),
-        p_access_ttl_seconds: c.accessTtlSeconds, p_agent_name: c.agentName,
+        p_access_ttl_seconds: c.accessTtlSeconds, p_agent_name: c.agentName, p_can_read_plans: c.canReadPlans, p_replace: true,
       });
     },
+    async sameApp(userId, clientId) {
+      const rows = await call<Array<{ agent_name: string; any_name: boolean; passes_work: boolean }>>('mailbox_same_app', { p_user_id: userId, p_client_id: clientId });
+      return (rows ?? []).map((r) => ({ agentName: r.agent_name, anyName: r.any_name, passesWork: r.passes_work }));
+    },
     async byAccess(accessHash) {
-      const row = first(await call<Array<{ id: string; user_id: string; role: Role; agent_name: string; public_key: string; wrapped: string; expired: boolean }>>(
+      const row = first(await call<Array<{ id: string; user_id: string; role: Role; agent_name: string; public_key: string; wrapped: string; expired: boolean; can_read_plans: boolean }>>(
         'mailbox_by_access', { p_access_hash: hex(accessHash) }
       ));
       return row
-        ? { id: row.id, userId: row.user_id, role: row.role, agentName: row.agent_name, publicKey: unhex(row.public_key), wrapped: unhex(row.wrapped), expired: row.expired }
+        ? { id: row.id, userId: row.user_id, role: row.role, agentName: row.agent_name, publicKey: unhex(row.public_key), wrapped: unhex(row.wrapped), expired: row.expired, canReadPlans: row.can_read_plans === true }
         : null;
     },
     async byRefresh(refreshHash) {
@@ -335,6 +356,19 @@ export function rpcStore(db: SupabaseClient): MailboxStore {
     },
     async overview(userId) {
       return call<unknown>('mailbox_overview', { p_user_id: userId });
+    },
+    async planReaders(userId) {
+      return (await call<string[] | null>('mailbox_plan_readers', { p_user_id: userId })) ?? [];
+    },
+    async plans(connectionId) {
+      const rows = await call<Array<{ id: string; title: string | null; changed_at: string }>>('mailbox_plans', { p_connection: connectionId });
+      return (rows ?? []).map((r) => ({ id: r.id, title: r.title, changedAt: r.changed_at }));
+    },
+    async planRows(connectionId, planId, notesPerSource, runs) {
+      return (await call<PlanRows | null>('mailbox_plan_rows', { p_connection: connectionId, p_planner: planId, p_limit: notesPerSource, p_runs: runs })) ?? null;
+    },
+    async planNotes(connectionId, entryIds, base) {
+      return call<PlanNotes>('mailbox_plan_notes', { p_connection: connectionId, p_entries: entryIds, p_base: base?.id ?? null, p_path: base?.path ?? null });
     },
   };
 }

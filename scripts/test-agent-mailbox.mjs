@@ -22,7 +22,9 @@ import { createDecipheriv, hkdfSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const MIGRATIONS = ['20261023201527_agent_mailbox.sql', '20261023202708_agent_mailbox_tighten.sql', '20261023203732_agent_mailbox_rpc.sql', '20261023215923_agent_mailbox_rename.sql', '20261023222354_agent_mailbox_name_at_connect.sql'].map((f) => join(ROOT, 'supabase/migrations', f));
+const MIGRATIONS = ['20261023201527_agent_mailbox.sql', '20261023202708_agent_mailbox_tighten.sql', '20261023203732_agent_mailbox_rpc.sql', '20261023215923_agent_mailbox_rename.sql', '20261023222354_agent_mailbox_name_at_connect.sql', '20261107174512_mailbox_project_handover.sql', '20261126000328_mailbox_tasks.sql', '20261223181614_mailbox_read_plans.sql'].map((f) => join(ROOT, 'supabase/migrations', f));
+// A migration that opens its own transaction would COMMIT this one: those two lines are taken out.
+const sqlOf = (m) => readFileSync(m, 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
 const SUITE = join(ROOT, 'supabase/migrations/__tests__/agent_mailbox.test.sql');
 const PGURL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54331/postgres';
 
@@ -86,7 +88,7 @@ if (declared.length === 0) fail('the suite declares no assertions — refusing t
 if (!suite.includes('--@@MIGRATION@@')) fail('the suite has no --@@MIGRATION@@ marker');
 
 const script = join(mkdtempSync(join(tmpdir(), 'agent-mailbox-')), 'run.sql');
-writeFileSync(script, ['BEGIN;', suite.split('--@@MIGRATION@@').join(MIGRATIONS.map((m) => readFileSync(m, 'utf8')).join('\n')), 'ROLLBACK;'].join('\n'));
+writeFileSync(script, ['BEGIN;', suite.split('--@@MIGRATION@@').join(MIGRATIONS.map(sqlOf).join('\n')), 'ROLLBACK;'].join('\n'));
 
 let out;
 try {

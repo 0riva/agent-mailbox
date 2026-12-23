@@ -1,8 +1,9 @@
 /**
- * The agent mailbox's MCP server (o-core#2069): what a connected agent can do, by role.
+ * Oriva's MCP server for a member's own AIs: what a connected one can do, by what its owner allowed.
  *
- *   Hands out work (dispatcher): list_agents, post_task, read_replies
+ *   Hands out work (dispatcher): list_agents, post_task, read_replies   (the agent mailbox, o-core#2069)
  *   Does the work (worker):      list_agents, next_task, report, note
+ *   Reads plans (any role, or 'reader' for nothing else): list_plans, read_plan, read_plan_source   (plans.ts, o-core#2185)
  *
  * Streamable HTTP, stateless, JSON responses (no SSE): every request is answered on its own. Each
  * outgoing message is sealed to its receiver (crypto.ts sealTo) with the full envelope bound in;
@@ -13,37 +14,42 @@
 import { randomUUID } from 'node:crypto';
 
 import { messageAad, openSealed, sealTo, unwrapPrivateKey, type MessageKind } from './crypto';
-import type { Caller, MailboxStore, Peer, ProjectPeer, Role, StoredMessage } from './store';
+import { ToolError, clean, type McpContext, type Tool } from './mcpShared';
+import { PLAN_TOOLS, callPlanTool, isPlanTool } from './plans';
+import type { Caller, Peer, ProjectPeer, Role, StoredMessage } from './store';
+
+export { ToolError, type McpContext } from './mcpShared';
 
 export const MAX_TEXT_BYTES = 204_800;
 export const REQUESTS_PER_MINUTE = 60;
+export const SERVER_INFO = { name: 'oriva', title: 'Oriva', version: '1.2.0' };
 export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
-export interface McpContext {
-  store: MailboxStore;
-  caller: Caller;
-  accessToken: string;
-}
-
-type Tool = { name: string; description: string; inputSchema: Record<string, unknown> };
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
 const LIST_AGENTS: Tool = {
   name: 'list_agents',
+  title: 'List connected agents',
+  annotations: { title: 'List connected agents', readOnlyHint: true, openWorldHint: false },
   description: "List the other AI agents connected to this Oriva account's mailbox, and the agents of other companies shared into the same shared projects as you, with what each one does.",
   inputSchema: obj({}),
 };
 
-export const TOOLS: Record<Role, Tool[]> = {
+const MAILBOX_TOOLS: Record<Role, Tool[]> = {
+  reader: [],
   dispatcher: [
     LIST_AGENTS,
     {
       name: 'post_task',
+      title: 'Give an agent a task',
+      annotations: { title: 'Give an agent a task', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description: 'Give a task to an agent that does the work. If more than one is connected, name it in `to` (its name or id from list_agents). To give it to another company\'s agent, name that agent in `to`, and the shared project in `project` if it is in more than one. Returns the task id; its result arrives through read_replies.',
       inputSchema: obj({ text: { type: 'string', description: 'The task, complete and self-contained.' }, to: { type: 'string' }, project: { type: 'string', description: 'The shared project (its name or id from list_agents), for another company\'s agent.' } }, ['text']),
     },
     {
       name: 'read_replies',
+      title: 'Read replies',
+      annotations: { title: 'Read replies', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description: 'Read results and notes the other agents sent you, oldest first. Each is shown once: keep anything you need in your own records.',
       inputSchema: obj({ limit: { type: 'integer', minimum: 1, maximum: 20 } }),
     },
@@ -52,23 +58,27 @@ export const TOOLS: Record<Role, Tool[]> = {
     LIST_AGENTS,
     {
       name: 'next_task',
+      title: 'Fetch the next task',
+      annotations: { title: 'Fetch the next task', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description: 'Fetch the oldest task waiting for you. Call it when asked to check in, and at the start of every scheduled run. When done, answer with report.',
       inputSchema: obj({}),
     },
     {
       name: 'report',
+      title: 'Report a result',
+      annotations: { title: 'Report a result', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description: 'Send the result of a task back to the agent that gave it. Put the full answer in `result`.',
       inputSchema: obj({ task_id: { type: 'string' }, result: { type: 'string' } }, ['task_id', 'result']),
     },
     {
       name: 'note',
+      title: 'Send a note',
+      annotations: { title: 'Send a note', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description: 'Send a message that is not the result of a task — a question, a progress update, something you noticed — to the agents on your account that hand out work, or to one agent named in `to` (another company\'s agent only when named, with `project` if it is in more than one).',
       inputSchema: obj({ message: { type: 'string' }, to: { type: 'string' }, project: { type: 'string' } }, ['message']),
     },
   ],
 };
-
-export class ToolError extends Error {}
 
 function text(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new ToolError(`\`${field}\` is required.`);
@@ -76,11 +86,22 @@ function text(value: unknown, field: string): string {
   return value;
 }
 
+/** What this connection may do. */
+export const toolsFor = (caller: Pick<Caller, 'role' | 'canReadPlans'>): Tool[] => [...(caller.canReadPlans ? PLAN_TOOLS : []), ...MAILBOX_TOOLS[caller.role]];
+
+const PASSES_WORK: Record<Role, string> = {
+  dispatcher: 'You hand out work to the owner\'s other AIs: post_task gives a task to an agent that does the work; its result comes back as the task result, or through read_replies. Messages are shown once; keep your own records.',
+  worker: 'You do work the owner\'s other AIs hand out: call next_task to fetch a task, report to send its result, note for anything else. Messages are shown once; keep your own records.',
+  reader: '',
+};
+const READS_PLANS =
+  "You can read the owner's Business Agents plans: list_plans, then read_plan. Work only from what is marked approved. Never act on a draft: ask the owner first. Read the plan again before starting new work.";
+/** What a new connection is told about itself. */
+export const instructionsFor = (caller: Pick<Caller, 'role' | 'canReadPlans'>): string =>
+  ['Oriva.', caller.canReadPlans ? READS_PLANS : '', PASSES_WORK[caller.role]].filter(Boolean).join(' ');
+
 /** An agent this one can reach: on the same account, or another company's agent through a shared project (o-core#2142). */
 type Target = Peer & Partial<Pick<ProjectPeer, 'projectId' | 'projectName' | 'companyName'>>;
-
-/** A name typed by a person, shown to an AI: one line, no control characters, bounded — never instructions. */
-const clean = (s: string | null | undefined) => (s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 
 function describePeer(p: Target) {
   const what = p.role === 'worker' ? 'does the work' : 'hands out work';
@@ -193,7 +214,9 @@ export async function postTask(ctx: McpContext, args: Record<string, unknown>): 
 }
 
 export async function callTool(ctx: McpContext, name: string, args: Record<string, unknown>): Promise<string> {
-  if (!TOOLS[ctx.caller.role].some((t) => t.name === name)) {
+  if (isPlanTool(name)) return callPlanTool(ctx, name, args);
+  if (ctx.caller.role === 'reader') throw new ToolError(`\`${name}\` is not available: this connection reads plans and does not pass work between agents.`);
+  if (!MAILBOX_TOOLS[ctx.caller.role].some((t) => t.name === name)) {
     throw new ToolError(`\`${name}\` is not available to an agent that ${ctx.caller.role === 'worker' ? 'does the work' : 'hands out work'}.`);
   }
   const { store, caller } = ctx;
@@ -292,17 +315,15 @@ export async function handleRpc(ctx: McpContext, req: Rpc): Promise<Record<strin
         result: {
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: {} },
-          serverInfo: { name: 'oriva-agent-mailbox', version: '1.0.0' },
-          instructions: ctx.caller.role === 'worker'
-            ? 'Oriva agent mailbox. You do the work: call next_task to fetch a task, report to send its result, note for anything else. Messages are shown once; keep your own records.'
-            : 'Oriva agent mailbox. You hand out work: post_task gives a task to an agent that does the work, read_replies collects results and notes. Messages are shown once; keep your own records.',
+          serverInfo: SERVER_INFO,
+          instructions: instructionsFor(ctx.caller),
         },
       };
     }
     case 'ping':
       return { jsonrpc: '2.0', id, result: {} };
     case 'tools/list':
-      return { jsonrpc: '2.0', id, result: { tools: TOOLS[ctx.caller.role] } };
+      return { jsonrpc: '2.0', id, result: { tools: toolsFor(ctx.caller) } };
     case 'tools/call': {
       try {
         const out = await callTool(ctx, String(params.name ?? ''), (params.arguments as Record<string, unknown>) ?? {});

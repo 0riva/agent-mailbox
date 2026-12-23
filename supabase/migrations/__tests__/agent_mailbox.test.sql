@@ -82,7 +82,7 @@ INSERT INTO mb_results SELECT 't4_only_the_server_can_reach_it',
 
 -- t5: row-level security is on for every table, so a grant added by mistake still reads nothing.
 INSERT INTO mb_results SELECT 't5_rls_on_everywhere',
-  (SELECT bool_and(c.relrowsecurity) AND count(*) = 6
+  (SELECT bool_and(c.relrowsecurity) AND count(*) = 8
      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'mailbox' AND c.relkind = 'r');
 
@@ -210,7 +210,7 @@ INSERT INTO mb_results SELECT 't18_rpcs_are_server_only',
   NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace, (VALUES ('anon'), ('authenticated')) r(role)
                WHERE n.nspname = 'public' AND p.proname LIKE 'mailbox\_%' AND has_function_privilege(r.role, p.oid, 'EXECUTE'))
   AND (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public' AND p.proname LIKE 'mailbox\_%' AND p.prosecdef) = 20
+        WHERE n.nspname = 'public' AND p.proname LIKE 'mailbox\_%' AND p.prosecdef) = 36
   AND (SELECT bool_and(has_function_privilege('service_role', p.oid, 'EXECUTE')) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'public' AND p.proname LIKE 'mailbox\_%');
 

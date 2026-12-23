@@ -32,7 +32,7 @@ export async function POST(request: Request) {
       },
       resourceUrl(origin)
     );
-    const redirectTo = str('decision') === 'allow' ? await approve(store, owner.userId, req, str('role') as Role, origin, str('name')) : deny(req, origin);
+    const redirectTo = str('decision') === 'allow' ? await approve(store, owner.userId, req, str('role') as Role, origin, str('name'), body.can_read_plans === true) : deny(req, origin);
     return NextResponse.json({ redirectTo }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof OAuthError) return NextResponse.json({ error: error.message }, { status: 400 });

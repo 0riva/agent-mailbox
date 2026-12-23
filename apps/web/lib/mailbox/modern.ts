@@ -9,7 +9,7 @@
  *   - background tasks (extension `io.modelcontextprotocol/tasks`): `post_task` answers with a task the
  *     client follows through `tasks/get` until the worker reports — only when the request declared the
  *     extension; anyone else gets today's text answer;
- *   - the mailbox playbook as an MCP skill (`skill.ts`).
+ *   - the playbooks for what the connection may do, as MCP skills (`skill.ts`).
  *
  * A task is the existing `task` message (its id is the task id, a random UUID) and its outcome is the
  * `result` message replying to it, so a task is durable the moment `post_task` returns.
@@ -18,8 +18,8 @@
  * transports/streamable-http), github.com/modelcontextprotocol/ext-tasks (specification/2026-07-28/tasks.md),
  * modelcontextprotocol.io/extensions/skills/overview.
  */
-import { PROTOCOL_VERSIONS, TOOLS, ToolError, callTool, opener, postTask, senderLabels, type McpContext } from './mcp';
-import { SKILL_ENTRY, SKILL_MD, SKILL_URI } from './skill';
+import { PROTOCOL_VERSIONS, SERVER_INFO, ToolError, callTool, instructionsFor, opener, postTask, senderLabels, toolsFor, type McpContext } from './mcp';
+import { skillsFor } from './skill';
 
 export const MODERN_VERSION = '2026-07-28';
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
@@ -35,7 +35,6 @@ type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; par
 type Caps = { extensions?: Record<string, unknown> } & Record<string, unknown>;
 export type ModernAnswer = { status: number; body: Record<string, unknown> | null };
 
-const SERVER_INFO = { name: 'oriva-agent-mailbox', version: '1.1.0' };
 const meta = { [SERVER_INFO_KEY]: SERVER_INFO };
 
 /** A request is 2026-07-28 traffic when it carries the per-request protocol version. */
@@ -73,11 +72,6 @@ function nameFor(method: string, params: Record<string, unknown>): string | unde
   if (method === 'tasks/get' || method === 'tasks/cancel' || method === 'tasks/update') return String(params.taskId ?? '');
   return undefined;
 }
-
-const instructions = (ctx: McpContext) =>
-  ctx.caller.role === 'worker'
-    ? 'Oriva agent mailbox. You do the work: call next_task to fetch a task, report to send its result, note for anything else. Messages are shown once; keep your own records.'
-    : 'Oriva agent mailbox. You hand out work: post_task gives a task to an agent that does the work; its result comes back as the task result, or through read_replies. Messages are shown once; keep your own records.';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -173,14 +167,14 @@ export async function handleModern(ctx: McpContext, req: Rpc, headers: Headers):
       return ok(id, {
         supportedVersions: [MODERN_VERSION],
         capabilities: { tools: {}, resources: {}, extensions: { [TASKS_EXTENSION]: {}, [SKILLS_EXTENSION]: {} } },
-        instructions: instructions(ctx),
+        instructions: instructionsFor(ctx.caller),
       });
 
     case 'ping':
       return ok(id, {});
 
     case 'tools/list':
-      return ok(id, { tools: TOOLS[ctx.caller.role] });
+      return ok(id, { tools: toolsFor(ctx.caller) });
 
     case 'tools/call': {
       const toolName = String(params.name ?? '');
@@ -227,15 +221,17 @@ export async function handleModern(ctx: McpContext, req: Rpc, headers: Headers):
     }
 
     case 'skills/list':
-      return ok(id, { skills: [SKILL_ENTRY] });
+      return ok(id, { skills: skillsFor(ctx.caller).map((s) => s.entry) });
 
-    case 'skills/get':
-      return params.uri === SKILL_URI ? ok(id, { skill: SKILL_ENTRY }) : fail(id, 200, -32602, 'Unknown skill');
+    case 'skills/get': {
+      const skill = skillsFor(ctx.caller).find((s) => s.entry.uri === params.uri);
+      return skill ? ok(id, { skill: skill.entry }) : fail(id, 200, -32602, 'Unknown skill');
+    }
 
-    case 'resources/read':
-      return params.uri === SKILL_URI
-        ? ok(id, { contents: [{ uri: SKILL_URI, mimeType: 'text/markdown', text: SKILL_MD }] })
-        : fail(id, 200, -32602, 'Unknown resource');
+    case 'resources/read': {
+      const skill = skillsFor(ctx.caller).find((s) => s.entry.uri === params.uri);
+      return skill ? ok(id, { contents: [{ uri: skill.entry.uri, mimeType: 'text/markdown', text: skill.markdown }] }) : fail(id, 200, -32602, 'Unknown resource');
+    }
 
     default:
       return fail(id, 404, -32601, `Method not found: ${method}`);

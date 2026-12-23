@@ -11,7 +11,7 @@ import { hashToken, newToken } from '../../../../../lib/mailbox/crypto';
 import type { Caller, MailboxStore } from '../../../../../lib/mailbox/store';
 
 const token = newToken();
-const caller: Caller = { id: 'c1', userId: 'u1', role: 'worker', agentName: 'Grok Bot', publicKey: Buffer.alloc(32), wrapped: Buffer.alloc(76), expired: false };
+const caller: Caller = { id: 'c1', userId: 'u1', role: 'worker', agentName: 'Grok Bot', publicKey: Buffer.alloc(32), wrapped: Buffer.alloc(76), expired: false, canReadPlans: false };
 let mockByAccess: (h: Buffer) => Promise<Caller | null>;
 let mockAllowed = true;
 let mockHits = 0;

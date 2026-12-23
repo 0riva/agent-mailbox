@@ -7,7 +7,7 @@
 import { sendConnectNotice } from '../connectNotice';
 
 const AT = new Date('2026-12-22T14:05:00.000Z');
-const c = { userId: 'u1', clientId: 'mbc_1', role: 'worker' as const, agentName: 'Grok Bot', redirectUri: 'http://127.0.0.1:1/cb' };
+const c = { userId: 'u1', clientId: 'mbc_1', role: 'worker' as const, agentName: 'Grok Bot', redirectUri: 'http://127.0.0.1:1/cb', canReadPlans: true };
 const store = { client: async () => ({ clientName: 'Cursor', redirectUris: [] }) } as never;
 
 function db(over: { user?: unknown; userError?: unknown; invoke?: () => Promise<unknown> } = {}) {
@@ -20,12 +20,12 @@ let log: jest.SpyInstance;
 beforeEach(() => { log = jest.spyOn(console, 'error').mockImplementation(() => undefined); });
 afterEach(() => jest.restoreAllMocks());
 
-it("sends the owner of the connection the agent's name, role, return address and time", async () => {
+it("sends the owner of the connection the agent's name, role, whether it reads plans, return address and time", async () => {
   const d = db();
   expect(await sendConnectNotice(d.client, store, c, AT)).toBe(true);
   expect(d.getUserById).toHaveBeenCalledWith('u1');
   expect(d.invoke).toHaveBeenCalledWith('mailbox-connect-notice', {
-    body: { to: 'member@example.com', agentName: 'Grok Bot', role: 'worker', redirectUri: 'http://127.0.0.1:1/cb', connectedAt: '2026-12-22T14:05:00.000Z' },
+    body: { to: 'member@example.com', agentName: 'Grok Bot', role: 'worker', canReadPlans: true, redirectUri: 'http://127.0.0.1:1/cb', connectedAt: '2026-12-22T14:05:00.000Z' },
   });
   expect(log).not.toHaveBeenCalled();
 });

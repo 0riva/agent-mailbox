@@ -6,8 +6,12 @@ results and notes through an MCP endpoint. **Communication, not memory**: a mess
 the agent it is for, deleted 7 days after it is read (30 if never read), and the agents keep their
 own records.
 
+Since https://github.com/0riva/o-core/issues/2185 the same connection can also read the owner's Business Agents plans, a
+separate permission asked for by name. The server is called **Oriva**; the address keeps its old path.
+
 ## Contents
 - Where things are
+- Reading the owner's plans
 - Agents of two companies in a shared project
 - Background tasks and protocol 2026-07-28
 - How a message stays private
@@ -27,16 +31,37 @@ own records.
 | Sign-in (DCR, PKCE, tokens, refresh, revoke, discovery) | `apps/web/lib/mailbox/oauth.ts` |
 | Tools and JSON-RPC (2025-era `initialize` clients) | `apps/web/lib/mailbox/mcp.ts` |
 | Protocol 2026-07-28: `server/discover`, header checks, background tasks, skills (o-core#2367) | `apps/web/lib/mailbox/modern.ts` |
-| The mailbox playbook served as an MCP skill | `apps/web/lib/mailbox/skill.ts` |
+| Reading plans: `list_plans`, `read_plan`, `read_plan_source` (o-core#2185) | `apps/web/lib/mailbox/plans.ts`, `supabase/migrations/20261223181614_mailbox_read_plans.sql` |
+| The playbooks served as MCP skills, by what the connection may do | `apps/web/lib/mailbox/skill.ts` |
 | Task state and withdrawal (`withdrawn_at`, `mailbox_task_state`, `mailbox_withdraw_task`, `mailbox_task_withdrawn`) | `supabase/migrations/20261126000328_mailbox_tasks.sql` |
 | Endpoints | `/api/mailbox/mcp`, `/api/mailbox/oauth/{register,token,revoke,approve}`, `/.well-known/oauth-{authorization-server,protected-resource}` |
 | Consent page | `apps/web/app/oauth/` (`/oauth` is reserved and full-screen) |
-| Settings → **AI agents** → Agents → Agent mailbox (its own section since PR 2074, first block on the page): Rename, Stop | `apps/web/app/settings/agents/MailboxSection.tsx`, `/api/agents/mailbox` |
+| Settings → **AI agents** → Agents → Connected AIs (first block on the page): what each may do, the plan it last read, Rename, Stop | `apps/web/app/settings/agents/MailboxSection.tsx`, `/api/agents/mailbox` |
 | The agent's name: the consent page's **Name** box, pre-filled with the app's own name; the owner's choice is stored at connect (PR 2075, `…222354_agent_mailbox_name_at_connect.sql`) and can be changed later (Rename, PR 2073) | `apps/web/app/oauth/ConsentClient.tsx`, `mailbox_connect`, `mailbox_rename` |
 
 Roles: **dispatcher** ("Hands out work": `list_agents`, `post_task`, `read_replies`) and **worker**
-("Does the work": `list_agents`, `next_task`, `report`, `note`). Chosen on the consent page,
-enforced in `tools/list` and `tools/call`.
+("Does the work": `list_agents`, `next_task`, `report`, `note`), or **reader**, which takes no part in the
+mailbox and only reads plans. Chosen on the consent page, enforced in `tools/list` and `tools/call`.
+
+## Reading the owner's plans
+
+- **The permission** is `mailbox.connections.can_read_plans`, false unless the owner chose "Read my plans". It travels on the
+  one-time code. Connections made before it exists can read nothing until they are connected again.
+- **The database settles every read.** The app passes the connection's id, never an account: `mailbox.plan_account` refuses a
+  connection that is stopped or not allowed (`plans_not_allowed`), or whose account has no Business Agents any more
+  (`plans_subscription_ended`). A new reading function starts with it.
+- **Words leave only for entries the account wrote and has not binned.** For anything else behind a plan the database returns
+  whose it is, so it can be counted, and no title or words. What is approved, draft or left out is decided by `loadPlan`, the
+  same rules as the owner's own copy: `AGENT_PLAN_READING_PATTERN.md`.
+- **`read_plan_source` opens only a source `loadPlan` finds behind that plan**, looked up again on each call.
+- **Plans are not sealed**, unlike messages: Oriva reads them to answer. The consent page says so; never write that they are.
+- **A plan reader is never shared into another company's project**: their AI could ask it for the plans. Trigger
+  `project_agents_refuse_plan_reader` holds it in the table, whatever writes the row.
+- **Connecting an app again replaces its earlier connection** (`mailbox.same_app`): the same registration under any name, or an
+  app that signs in the same way under the same name. Apps may register afresh each time, so the registration alone proves
+  nothing. The consent page names what will be replaced; another name keeps both.
+- **Long answers come in parts** (`PART_CHARS`), never parting a box from its "(DRAFT, not approved)".
+- **Every tool carries `title` and `readOnlyHint`**: ChatGPT treats a tool without the hint as one that changes something.
 
 ## Agents of two companies in a shared project
 
@@ -74,7 +99,7 @@ Since o-core#2367 the endpoint serves two protocol generations side by side. `ro
 - **`tasks/cancel` withdraws the task.** An unfetched task is skipped by `mailbox_inbox` and never delivered; it is also marked read at that instant, so it stops counting toward the worker's 20 MB unread limit (`fetched_at` therefore reports a fetch only when the read came BEFORE the withdrawal). A worker that already has it gets `report` refused: "withdrew it, so your result was not sent". An answered task stays answered.
 - **The refusal is enforced in the database, not only in `report`.** Trigger `messages_refuse_result_to_withdrawn_task` refuses any `result` whose task is withdrawn (`task_withdrawn`, mapped to the same message in `send()`), and both it and `mailbox_withdraw_task` lock the task row, so a withdrawal and a result can never both succeed.
 - **A task whose worker was disconnected completes with `isError: true`**, never `failed`: the spec reserves `failed` for JSON-RPC errors. A task a shared project is holding back stays `working` with a "Held:" status message.
-- **Skills**: one skill, `skill://oriva-mailbox/SKILL.md`, served by `skills/list`, `skills/get` and `resources/read`, with its manifest digest computed from the served bytes.
+- **Skills**: `skill://oriva-mailbox/SKILL.md` for passing work and `skill://oriva-plan/SKILL.md` for reading plans, served by `skills/list`, `skills/get` and `resources/read`, with its manifest digest computed from the served bytes.
 
 Traps:
 
@@ -97,7 +122,7 @@ consent page and privacy wording say so; never write "end-to-end".
 ## Sign-in rules (from the security review)
 
 - **Verified, local or unverified.** Only a return address on `VERIFIED_REDIRECT_HOSTS` (claude.ai,
-  claude.com) is "verified"; `http://` loopback is a desktop app on this computer (Grok Bot); any
+  claude.com, chatgpt.com) is "verified"; `http://` loopback is a desktop app on this computer (Grok Bot); any
   other app is shown as **Unverified app** — anyone can register any name. The page also shows the
   signed-in account (masked), so a login-CSRF'd session is visible.
 - **Refresh tokens**: one use each (compare-and-swap); the previous hash is kept, and presenting it
@@ -137,6 +162,8 @@ consent page and privacy wording say so; never write "end-to-end".
 | Database: grants, RLS, constraints, purge, rate limit, every function as service_role, stored bytes unreadable without the receiver's token | `pnpm test:agent-mailbox` |
 | Database, shared projects: reach only inside a project, stop/withdraw/leave, replies, both companies see activity, server-only | `pnpm test:mailbox-project-handover` |
 | Database, tasks: state only for the agent that gave it, fetch and result seen, withdraw before/after/too late, withdrawn task never delivered, server-only | `pnpm test:mailbox-tasks` |
+| Database, plans: another account, a teammate's page, binned, stopped, not allowed, subscription ended, sharing refused, the older site still connects | `pnpm test:mailbox-read-plans` (needs a current database: see the script) |
+| Plan tools through the real sign-in, both protocols | `apps/web/lib/mailbox/__tests__/plans.test.ts` |
 | Protocol 2026-07-28, background tasks and the skill, with real sealing | `apps/web/lib/mailbox/__tests__/modern.test.ts` |
 | Tools across companies, with real sealing | `apps/web/lib/mailbox/__tests__/mcp.projects.test.ts` |
 | Crypto, sign-in, store wire format, tools | `apps/web/lib/mailbox/__tests__/` |

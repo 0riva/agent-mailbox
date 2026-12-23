@@ -16,7 +16,7 @@ import type { MailboxStore, Role, TakenCode } from './store';
 
 export const ACCESS_TTL_SECONDS = 3600;
 export const CODE_TTL_SECONDS = 300;
-export const ROLES: readonly Role[] = ['dispatcher', 'worker'];
+export const ROLES: readonly Role[] = ['dispatcher', 'worker', 'reader'];
 
 /** Same rule as mailbox.redirect_uris_safe in the database: https, or http on a loopback address. */
 export function isSafeRedirectUri(uri: string): boolean {
@@ -78,7 +78,7 @@ export async function registerClient(store: MailboxStore, body: unknown): Promis
 }
 
 /** Apps whose return address proves who they are. Any other app is shown as unverified. */
-export const VERIFIED_REDIRECT_HOSTS = ['claude.ai', 'claude.com'];
+export const VERIFIED_REDIRECT_HOSTS = ['claude.ai', 'claude.com', 'chatgpt.com'];
 
 export interface AuthorizeRequest {
   clientId: string;
@@ -131,8 +131,9 @@ export async function validateAuthorize(
 
 /** The owner pressed Allow: issue a one-time code and say where to send the browser. `issuer` is
  * added to the response (RFC 9207) so a client talking to several servers can tell which answered. */
-export async function approve(store: MailboxStore, userId: string, req: AuthorizeRequest, role: Role, issuer: string, name?: string): Promise<string> {
-  if (!ROLES.includes(role)) throw new OAuthError('invalid_request', 'Choose what this agent does.');
+export async function approve(store: MailboxStore, userId: string, req: AuthorizeRequest, role: Role, issuer: string, name?: string, canReadPlans = false): Promise<string> {
+  // A connection that takes no part in the mailbox and may not read plans could do nothing.
+  if (!ROLES.includes(role) || (role === 'reader' && !canReadPlans)) throw new OAuthError('invalid_request', 'Choose what this AI may do.');
   // The name the owner typed on the Connect page; none sent (an older page) keeps the app's own name.
   const agentName = name === undefined ? null : name.trim();
   if (agentName !== null && (agentName.length < 1 || agentName.length > 100)) {
@@ -141,7 +142,7 @@ export async function approve(store: MailboxStore, userId: string, req: Authoriz
   const code = newToken();
   await store.createCode({
     codeHash: hashToken(code), clientId: req.clientId, userId, role, redirectUri: req.redirectUri,
-    challenge: req.codeChallenge, ttlSeconds: CODE_TTL_SECONDS, agentName,
+    challenge: req.codeChallenge, ttlSeconds: CODE_TTL_SECONDS, agentName, canReadPlans,
   });
   const url = new URL(req.redirectUri);
   url.searchParams.set('code', code);
@@ -171,7 +172,7 @@ function tokenPair() {
 }
 
 /** An agent that has just connected: what its owner is told about it (o-core#2071). */
-export type Connected = Pick<TakenCode, 'userId' | 'clientId' | 'role' | 'agentName' | 'redirectUri'>;
+export type Connected = Pick<TakenCode, 'userId' | 'clientId' | 'role' | 'agentName' | 'redirectUri' | 'canReadPlans'>;
 
 /** grant_type=authorization_code. `onConnected` runs once the connection exists; it must not throw. */
 export async function exchangeCode(
@@ -188,11 +189,11 @@ export async function exchangeCode(
   const keys = generateConnectionKeys();
   const { access, refresh } = tokenPair();
   await store.connect({
-    userId: taken.userId, clientId: taken.clientId, role: taken.role, agentName: taken.agentName, publicKey: keys.publicKey,
+    userId: taken.userId, clientId: taken.clientId, role: taken.role, agentName: taken.agentName, canReadPlans: taken.canReadPlans, publicKey: keys.publicKey,
     wrapped: wrapPrivateKey(keys.privateKey, access), wrappedRefresh: wrapPrivateKey(keys.privateKey, refresh),
     accessHash: hashToken(access), refreshHash: hashToken(refresh), accessTtlSeconds: ACCESS_TTL_SECONDS,
   });
-  onConnected?.({ userId: taken.userId, clientId: taken.clientId, role: taken.role, agentName: taken.agentName, redirectUri: taken.redirectUri });
+  onConnected?.({ userId: taken.userId, clientId: taken.clientId, role: taken.role, agentName: taken.agentName, redirectUri: taken.redirectUri, canReadPlans: taken.canReadPlans });
   return { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TTL_SECONDS, refresh_token: refresh };
 }
 
@@ -260,6 +261,6 @@ export function protectedResourceMetadata(origin: string) {
     authorization_servers: [origin],
     bearer_methods_supported: ['header'],
     scopes_supported: ['mailbox'],
-    resource_name: 'Oriva agent mailbox',
+    resource_name: 'Oriva',
   };
 }

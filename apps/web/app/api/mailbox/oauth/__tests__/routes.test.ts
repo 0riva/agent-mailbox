@@ -172,7 +172,7 @@ describe('token', () => {
     expect(mockNotice).not.toHaveBeenCalled(); // the agent had its answers first
     await Promise.all(mockAfter.map((work) => work()));
     expect(mockNotice).toHaveBeenCalledTimes(1);
-    expect(mockNotice.mock.calls[0]![2]).toEqual({ userId: '02069000-0000-4000-8000-00000000000a', clientId: client_id, role: 'worker', agentName: null, redirectUri: REDIRECT });
+    expect(mockNotice.mock.calls[0]![2]).toEqual({ userId: '02069000-0000-4000-8000-00000000000a', clientId: client_id, role: 'worker', agentName: null, redirectUri: REDIRECT, canReadPlans: false });
   });
 
   it('answers invalid_grant for a bad code', async () => {

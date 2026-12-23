@@ -26,7 +26,10 @@ const MIGRATIONS = [
   '20261023222354_agent_mailbox_name_at_connect.sql',
   '20261107174512_mailbox_project_handover.sql',
   '20261126000328_mailbox_tasks.sql',
+  '20261223181614_mailbox_read_plans.sql',
 ].map((f) => join(ROOT, 'supabase/migrations', f));
+// A migration that opens its own transaction would COMMIT this one: those two lines are taken out.
+const sqlOf = (m) => readFileSync(m, 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
 const SUITE = join(ROOT, 'supabase/migrations/__tests__/mailbox_tasks.test.sql');
 const PGURL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54331/postgres';
 
@@ -41,7 +44,7 @@ if (declared.length === 0) fail('the suite declares no assertions — refusing t
 if (!suite.includes('--@@MIGRATION@@')) fail('the suite has no --@@MIGRATION@@ marker');
 
 const script = join(mkdtempSync(join(tmpdir(), 'mailbox-tasks-')), 'run.sql');
-writeFileSync(script, ['BEGIN;', suite.replace('--@@MIGRATION@@', () => MIGRATIONS.map((m) => readFileSync(m, 'utf8')).join('\n')), 'ROLLBACK;'].join('\n'));
+writeFileSync(script, ['BEGIN;', suite.replace('--@@MIGRATION@@', () => MIGRATIONS.map(sqlOf).join('\n')), 'ROLLBACK;'].join('\n'));
 
 let out;
 try {

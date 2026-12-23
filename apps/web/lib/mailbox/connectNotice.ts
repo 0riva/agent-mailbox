@@ -16,7 +16,7 @@ export async function sendConnectNotice(db: SupabaseClient, store: Pick<MailboxS
     // No name typed on the Connect page: the app's own name, as Settings shows it.
     const agentName = c.agentName ?? (await store.client(c.clientId))?.clientName ?? null;
     const { error } = await db.functions.invoke('mailbox-connect-notice', {
-      body: { to, agentName, role: c.role, redirectUri: c.redirectUri, connectedAt: at.toISOString() },
+      body: { to, agentName, role: c.role, canReadPlans: c.canReadPlans, redirectUri: c.redirectUri, connectedAt: at.toISOString() },
     });
     return error ? notSent('the e-mail service refused it') : true;
   } catch {

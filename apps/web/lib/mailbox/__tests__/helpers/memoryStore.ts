@@ -9,6 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import type { PlanNotes, PlanRows } from '../../plans';
 import type { MailboxStore, NewConnection, NewMessage, Role, StoredMessage } from '../../store';
 
 interface Conn extends NewConnection {
@@ -22,7 +23,7 @@ interface Conn extends NewConnection {
 
 export function memoryStore() {
   const clients = new Map<string, { clientName: string; redirectUris: string[] }>();
-  const codes = new Map<string, { clientId: string; userId: string; role: Role; redirectUri: string; challenge: string; expiresAt: number; agentName: string | null }>();
+  const codes = new Map<string, { clientId: string; userId: string; role: Role; redirectUri: string; challenge: string; expiresAt: number; agentName: string | null; canReadPlans: boolean }>();
   const conns = new Map<string, Conn>();
   const messages: Array<NewMessage & { userId: string; readAt: number | null; createdAt: string; projectId?: string; withdrawnAt?: number }> = [];
   const iso = (t: number | null | undefined) => (t ? new Date(t).toISOString() : null);
@@ -45,6 +46,24 @@ export function memoryStore() {
     const company = projects.get(projectId)?.companies.get(share.companyId);
     return company?.active && company.members.has(conn.userId) ? share.companyId : null;
   };
+  /** The active connections a new one from this app takes the place of (mailbox.same_app). */
+  const replaced = (userId: string, clientId: string) => {
+    const uris = clients.get(clientId)?.redirectUris ?? [];
+    const local = (list: string[]) => list.some((u) => u.startsWith('http://'));
+    return [...conns.values()]
+      .filter((c) => c.userId === userId && !c.stopped)
+      .flatMap((conn) => {
+        const theirs = clients.get(conn.clientId)?.redirectUris ?? [];
+        const same = conn.clientId === clientId || theirs.some((u) => u.startsWith('https://') && uris.includes(u)) || (local(theirs) && local(uris));
+        return same ? [{ conn, anyName: conn.clientId === clientId }] : [];
+      });
+  };
+  const plans = { list: [] as Array<{ id: string; title: string | null; changedAt: string }>, rows: new Map<string, PlanRows>(), notes: { entries: [], versions: [], body: null } as PlanNotes, ended: false, read: [] as string[] };
+  const mayRead = (connectionId: string) => {
+    const c = conns.get(connectionId);
+    if (!c || c.stopped || !c.canReadPlans) throw new Error('[mailbox] mailbox_plans: plans_not_allowed');
+    if (plans.ended) throw new Error('[mailbox] mailbox_plans: plans_subscription_ended');
+  };
   const hits = new Map<string, number>();
   const requestHits = new Map<string, number>();
   const key = (b: Buffer | null | undefined) => (b ? b.toString('hex') : '');
@@ -62,16 +81,21 @@ export function memoryStore() {
       if (!client || !client.redirectUris.includes(c.redirectUri)) throw new Error('redirect_uri is not registered for this client');
       const name = c.agentName?.trim() || null;
       if (name && name.length > 100) throw new Error('name must be 1 to 100 characters');
-      codes.set(key(c.codeHash), { clientId: c.clientId, userId: c.userId, role: c.role, redirectUri: c.redirectUri, challenge: c.challenge, expiresAt: now() + c.ttlSeconds * 1000, agentName: name });
+      codes.set(key(c.codeHash), { clientId: c.clientId, userId: c.userId, role: c.role, redirectUri: c.redirectUri, challenge: c.challenge, expiresAt: now() + c.ttlSeconds * 1000, agentName: name, canReadPlans: c.canReadPlans });
     },
     async takeCode(codeHash) {
       const c = codes.get(key(codeHash));
       if (!c) return null;
       codes.delete(key(codeHash));
-      return { clientId: c.clientId, userId: c.userId, role: c.role, redirectUri: c.redirectUri, codeChallenge: c.challenge, expired: c.expiresAt < now(), agentName: c.agentName };
+      return { clientId: c.clientId, userId: c.userId, role: c.role, redirectUri: c.redirectUri, codeChallenge: c.challenge, expired: c.expiresAt < now(), agentName: c.agentName, canReadPlans: c.canReadPlans };
+    },
+    async sameApp(userId, clientId) {
+      return replaced(userId, clientId).map((r) => ({ agentName: r.conn.agentName, anyName: r.anyName, passesWork: r.conn.role !== 'reader' }));
     },
     async connect(c) {
       const id = randomUUID();
+      const name = (c.agentName?.trim() || clients.get(c.clientId)?.clientName || 'AI agent').toLowerCase();
+      for (const r of replaced(c.userId, c.clientId)) if (r.anyName || r.conn.agentName.toLowerCase() === name) r.conn.stopped = true;
       conns.set(id, {
         ...c, id, agentName: c.agentName?.trim() || clients.get(c.clientId)?.clientName || 'AI agent', accessExpiresAt: now() + c.accessTtlSeconds * 1000,
         refreshExpiresAt: now() + 30 * 86_400_000, previousRefreshHash: null, stopped: false,
@@ -80,7 +104,7 @@ export function memoryStore() {
     },
     async byAccess(accessHash) {
       const c = [...conns.values()].find((x) => !x.stopped && key(x.accessHash) === key(accessHash));
-      return c ? { id: c.id, userId: c.userId, role: c.role, agentName: c.agentName, publicKey: c.publicKey, wrapped: c.wrapped, expired: c.accessExpiresAt < now() } : null;
+      return c ? { id: c.id, userId: c.userId, role: c.role, agentName: c.agentName, publicKey: c.publicKey, wrapped: c.wrapped, expired: c.accessExpiresAt < now(), canReadPlans: c.canReadPlans } : null;
     },
     async byRefresh(refreshHash) {
       const c = [...conns.values()].find((x) => !x.stopped && key(x.refreshHash) === key(refreshHash));
@@ -192,6 +216,23 @@ export function memoryStore() {
     async taskWithdrawn(connectionId, taskId) {
       return !!messages.find((x) => x.id === taskId && x.to === connectionId && x.kind === 'task')?.withdrawnAt;
     },
+    async planReaders(userId) {
+      return [...conns.values()].filter((c) => c.userId === userId && !c.stopped && c.canReadPlans).map((c) => c.id);
+    },
+    async plans(connectionId) {
+      mayRead(connectionId);
+      return plans.list;
+    },
+    async planRows(connectionId, planId) {
+      mayRead(connectionId);
+      const rows = plans.rows.get(planId) ?? null;
+      if (rows) plans.read.push(planId);
+      return rows;
+    },
+    async planNotes(connectionId, entryIds, base) {
+      mayRead(connectionId);
+      return { entries: plans.notes.entries.filter((e) => entryIds.includes(e.id)), versions: plans.notes.versions.filter((v) => entryIds.includes(v.entry_id!)), body: base ? plans.notes.body : null };
+    },
     async overview(userId) {
       return { agents: [...conns.values()].filter((c) => c.userId === userId).map((c) => ({ id: c.id, name: c.agentName, role: c.role })), activity: [] };
     },
@@ -241,6 +282,7 @@ export function memoryStore() {
     async shareAgent(userId, connectionId, projectId, companyId) {
       const conn = conns.get(connectionId);
       if (!conn || conn.userId !== userId || conn.stopped) return 'not_your_agent';
+      if (conn.canReadPlans) return 'reads_plans';
       if (!memberCompanies(userId, projectId).includes(companyId)) return 'not_in_project';
       if (shares.some((s) => s.projectId === projectId && s.connectionId === connectionId && !s.withdrawn)) return 'already_shared';
       shares.push({ projectId, connectionId, companyId, withdrawn: false });
@@ -266,5 +308,5 @@ export function memoryStore() {
       companies: new Map(Object.entries(companies).map(([id, c]) => [id, { name: c.name, members: new Set(c.members), active: true }])),
     });
   };
-  return { store, conns, messages, projects, addProject, setNow: (fn: () => number) => (now = fn) };
+  return { store, conns, messages, projects, plans, addProject, setNow: (fn: () => number) => (now = fn) };
 }

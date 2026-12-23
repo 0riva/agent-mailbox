@@ -26,15 +26,15 @@ const b = (h: string) => Buffer.from(h, 'hex');
 it('sends bytes as hex and names the right function', async () => {
   const { db, calls } = fakeDb({ mailbox_connect: 'conn-1', mailbox_rotate: true, mailbox_stop: true, mailbox_rate_limit: true, mailbox_mark_read: 2, mailbox_refresh_reused: true, mailbox_request_limit: false, mailbox_rename: true });
   const s = rpcStore(db);
-  expect(await s.connect({ userId: 'u', clientId: 'c', role: 'worker', agentName: 'Grok Bot', publicKey: b('aa'), wrapped: b('bb'), wrappedRefresh: b('cc'), accessHash: b('dd'), refreshHash: b('ee'), accessTtlSeconds: 3600 })).toBe('conn-1');
+  expect(await s.connect({ userId: 'u', clientId: 'c', role: 'worker', agentName: 'Grok Bot', canReadPlans: true, publicKey: b('aa'), wrapped: b('bb'), wrappedRefresh: b('cc'), accessHash: b('dd'), refreshHash: b('ee'), accessTtlSeconds: 3600 })).toBe('conn-1');
   expect(calls[0]).toEqual(['mailbox_connect', {
     p_user_id: 'u', p_client_id: 'c', p_role: 'worker', p_public_key: 'aa', p_wrapped: 'bb', p_wrapped_refresh: 'cc',
-    p_access_hash: 'dd', p_refresh_hash: 'ee', p_access_ttl_seconds: 3600, p_agent_name: 'Grok Bot',
+    p_access_hash: 'dd', p_refresh_hash: 'ee', p_access_ttl_seconds: 3600, p_agent_name: 'Grok Bot', p_can_read_plans: true, p_replace: true,
   }]);
   expect(await s.rotate({ oldRefreshHash: b('01'), wrapped: b('02'), wrappedRefresh: b('03'), accessHash: b('04'), refreshHash: b('05'), accessTtlSeconds: 60 })).toBe(true);
   expect(calls[1]).toEqual(['mailbox_rotate', { p_old_refresh_hash: '01', p_wrapped: '02', p_wrapped_refresh: '03', p_access_hash: '04', p_refresh_hash: '05', p_access_ttl_seconds: 60 }]);
-  await s.createCode({ codeHash: b('ff'), clientId: 'c', userId: 'u', role: 'dispatcher', redirectUri: 'https://x/cb', challenge: 'ch', ttlSeconds: 300, agentName: null });
-  expect(calls[2]).toEqual(['mailbox_create_code', { p_code_hash: 'ff', p_client_id: 'c', p_user_id: 'u', p_role: 'dispatcher', p_redirect_uri: 'https://x/cb', p_challenge: 'ch', p_ttl_seconds: 300, p_agent_name: null }]);
+  await s.createCode({ codeHash: b('ff'), clientId: 'c', userId: 'u', role: 'dispatcher', redirectUri: 'https://x/cb', challenge: 'ch', ttlSeconds: 300, agentName: null, canReadPlans: false });
+  expect(calls[2]).toEqual(['mailbox_create_code', { p_code_hash: 'ff', p_client_id: 'c', p_user_id: 'u', p_role: 'dispatcher', p_redirect_uri: 'https://x/cb', p_challenge: 'ch', p_ttl_seconds: 300, p_agent_name: null, p_can_read_plans: false }]);
   await s.post({ id: 'm', from: 'f', to: 't', kind: 'task', replyTo: null, ephemeralPublicKey: b('11'), nonce: b('22'), ciphertext: b('33'), size: 1 });
   expect(calls[3]).toEqual(['mailbox_post', { p_id: 'm', p_from: 'f', p_to: 't', p_kind: 'task', p_reply_to: null, p_ephemeral_public_key: '11', p_nonce: '22', p_ciphertext: '33', p_size: 1 }]);
   expect(await s.stop('u', 'conn-1')).toBe(true);
@@ -58,7 +58,7 @@ it('turns rows into Buffers and camelCase', async () => {
   const { db } = fakeDb({
     mailbox_client: [{ client_name: 'Claude', redirect_uris: ['https://x/cb'] }],
     mailbox_take_code: [{ client_id: 'c', user_id: 'u', role: 'worker', redirect_uri: 'https://x/cb', code_challenge: 'ch', expired: false, agent_name: 'Grok Bot' }],
-    mailbox_by_access: [{ id: 'i', user_id: 'u', role: 'worker', agent_name: 'Grok Bot', public_key: 'aa', wrapped: 'bb', expired: false }],
+    mailbox_by_access: [{ id: 'i', user_id: 'u', role: 'worker', agent_name: 'Grok Bot', public_key: 'aa', wrapped: 'bb', expired: false, can_read_plans: true }],
     mailbox_by_refresh: [{ id: 'i', client_id: 'c', public_key: 'aa', wrapped_refresh: 'cc', expired: false }],
     mailbox_peers: [{ id: 'p', role: 'dispatcher', agent_name: 'Claude', public_key: 'dd' }],
     mailbox_inbox: [{ id: 'm', user_id: 'u', from_connection: 'p', from_name: 'Claude', kind: 'task', reply_to: null, ephemeral_public_key: '11', nonce: '22', ciphertext: '33', created_at: 't' }],
@@ -67,9 +67,10 @@ it('turns rows into Buffers and camelCase', async () => {
   });
   const s = rpcStore(db);
   expect(await s.client('c')).toEqual({ clientName: 'Claude', redirectUris: ['https://x/cb'] });
-  expect(await s.takeCode(b('ff'))).toEqual({ clientId: 'c', userId: 'u', role: 'worker', redirectUri: 'https://x/cb', codeChallenge: 'ch', expired: false, agentName: 'Grok Bot' });
+  expect(await s.takeCode(b('ff'))).toEqual({ clientId: 'c', userId: 'u', role: 'worker', redirectUri: 'https://x/cb', codeChallenge: 'ch', expired: false, agentName: 'Grok Bot', canReadPlans: false });
   const caller = await s.byAccess(b('ab'));
   expect(caller?.agentName).toBe('Grok Bot');
+  expect(caller?.canReadPlans).toBe(true);
   expect(caller?.publicKey.equals(b('aa'))).toBe(true);
   expect((await s.byRefresh(b('ab')))?.wrappedRefresh.equals(b('cc'))).toBe(true);
   expect((await s.peers('i'))[0].publicKey.equals(b('dd'))).toBe(true);
@@ -177,4 +178,22 @@ it('answers a task with no result yet as result null, a task it did not give as 
   expect(await rpcStore(fakeDb({ mailbox_task_state: [] }).db).taskState('c1', 't1')).toBeNull();
   await expect(rpcStore(fakeDb({}, 'boom').db).taskState('c1', 't1')).rejects.toThrow('boom');
   await expect(rpcStore(fakeDb({}, 'boom').db).withdrawTask('c1', 't1')).rejects.toThrow('boom');
+});
+
+it('asks for plans by the connection, never by an account, and raises what the database refuses (o-core#2185)', async () => {
+  const { db, calls } = fakeDb({ mailbox_plans: [{ id: 'p', title: 'Garden', changed_at: 't' }], mailbox_plan_rows: null, mailbox_plan_notes: { entries: [], versions: [], body: null }, mailbox_plan_readers: ['i'], mailbox_same_app: [{ agent_name: 'Claude', any_name: true, passes_work: true }] });
+  const s = rpcStore(db);
+  expect(await s.plans('conn')).toEqual([{ id: 'p', title: 'Garden', changedAt: 't' }]);
+  expect(await s.planRows('conn', 'p', 201, 501)).toBeNull();
+  await s.planNotes('conn', ['e'], { id: 'b', path: 'a.md' });
+  expect(await s.planReaders('u')).toEqual(['i']);
+  expect(await s.sameApp('u', 'c')).toEqual([{ agentName: 'Claude', anyName: true, passesWork: true }]);
+  expect(calls).toEqual([
+    ['mailbox_plans', { p_connection: 'conn' }],
+    ['mailbox_plan_rows', { p_connection: 'conn', p_planner: 'p', p_limit: 201, p_runs: 501 }],
+    ['mailbox_plan_notes', { p_connection: 'conn', p_entries: ['e'], p_base: 'b', p_path: 'a.md' }],
+    ['mailbox_plan_readers', { p_user_id: 'u' }],
+    ['mailbox_same_app', { p_user_id: 'u', p_client_id: 'c' }],
+  ]);
+  await expect(rpcStore(fakeDb({}, 'plans_not_allowed').db).planRows('conn', 'p', 1, 1)).rejects.toThrow('plans_not_allowed');
 });

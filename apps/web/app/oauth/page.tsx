@@ -1,6 +1,6 @@
 /**
- * /oauth — the consent page an AI agent (Claude, Grok Bot, …) sends the owner to when it asks to
- * connect to their Oriva agent mailbox (o-core#2069). The request is checked here, on the server,
+ * /oauth — the consent page an AI (Claude, Grok Bot, …) sends the owner to when it asks to connect to their Oriva
+ * account, to read their plans (o-core#2185) or pass work through the agent mailbox (o-core#2069). The request is checked here, on the server,
  * before anything is shown: an unknown app or an unregistered return address gets an error page and
  * is never redirected to. The owner chooses what the agent does and presses Allow or Cancel.
  */
@@ -46,6 +46,15 @@ export default async function OAuthConsentPage({ searchParams }: { searchParams:
   if (!user) return <ConsentClient state="signed-out" agentName={request.clientName} />;
   if (user.is_anonymous) return <ConsentClient state="anonymous" agentName={request.clientName} />;
 
+  // Neither may stop a connection: without them the page offers less, or says less.
+  const [access, connected] = await Promise.all([
+    Promise.resolve(db.rpc('planner_access')).then(({ data: a }) => a as { agents?: { access?: boolean } } | null, () => null),
+    rpcStore(serviceRoleClient()).sameApp(user.id, request.clientId).catch((error: unknown) => {
+      console.error('[mailbox] could not read what this connection replaces', error instanceof Error ? error.message : error);
+      return [];
+    }),
+  ]);
+
   return (
     <ConsentClient
       state="ready"
@@ -54,6 +63,8 @@ export default async function OAuthConsentPage({ searchParams }: { searchParams:
       verified={request.verified}
       local={request.local}
       account={maskedAccount(user.email)}
+      hasPlans={access?.agents?.access === true}
+      connected={connected}
       request={{
         client_id: request.clientId,
         redirect_uri: request.redirectUri,

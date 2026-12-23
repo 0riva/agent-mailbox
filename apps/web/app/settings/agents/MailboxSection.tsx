@@ -1,8 +1,9 @@
 'use client';
 
 /**
- * Settings → Agents → Agent mailbox (o-core#2069): the AI agents connected to this account's
- * mailbox (Claude, Grok Bot, …), what each does, a Stop button for each, and the recent activity.
+ * Settings → AI agents → Connected AIs: every AI the member connected (Claude, ChatGPT, Grok Bot, …), what each may do —
+ * read their Business Agents plans (o-core#2185), pass work through the agent mailbox (o-core#2069) — which plan it last
+ * read, a Stop button for each, and the mailbox's recent activity.
  * Contents are never shown: the mailbox carries messages between agents, not memory, and the
  * agents keep their own records.
  */
@@ -13,7 +14,11 @@ import { Card } from '@oriva/ui/atoms/Card.bento';
 export interface MailboxAgent {
   id: string;
   name: string;
-  role: 'dispatcher' | 'worker';
+  role: 'dispatcher' | 'worker' | 'reader';
+  readsPlans?: boolean;
+  /** The plan it last read; null when it has read none, or the plan is gone. */
+  lastPlan?: string | null;
+  lastPlanAt?: string | null;
   connectedAt: string;
   lastUsedAt: string | null;
   stoppedAt: string | null;
@@ -29,7 +34,27 @@ export interface MailboxActivity {
   readAt: string | null;
 }
 
-const ROLE_LABEL = { dispatcher: 'Hands out work', worker: 'Does the work' } as const;
+const ROLE_LABEL = { dispatcher: 'Hands out work', worker: 'Does the work', reader: null } as const;
+
+const dayOf = (iso: string) => {
+  const at = new Date(iso);
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  if (at >= midnight) return 'today';
+  return at.getTime() >= midnight.getTime() - 86_400_000 ? 'yesterday' : `on ${at.toLocaleDateString()}`;
+};
+
+/** What it may read, and when it last did. */
+const reading = (a: MailboxAgent) =>
+  !a.readsPlans ? 'Cannot read plans' : a.lastPlanAt ? `Last read ${a.lastPlan?.trim() || 'a plan that is gone'}, ${dayOf(a.lastPlanAt)}` : 'Has not read a plan yet';
+
+function Chip({ children, tone }: { children: string; tone: 'reads' | 'works' }) {
+  return (
+    <Text fontSize={13} fontWeight="700" paddingHorizontal={11} paddingVertical={4} borderRadius={999} color={tone === 'reads' ? '$textSuccess' : '$onSelectedFill'} backgroundColor={tone === 'reads' ? 'transparent' : '$selectedFill'} borderWidth={1} borderColor={tone === 'reads' ? '$borderColor' : 'transparent'}>
+      {children}
+    </Text>
+  );
+}
 const KIND_LABEL = { task: 'Task', result: 'Result', note: 'Note' } as const;
 
 export function MailboxSection() {
@@ -93,12 +118,8 @@ export function MailboxSection() {
 
   return (
     <YStack gap="$2" testID="mailbox-section">
-      <Text fontSize="$5" fontWeight="700" color="$color">Agent mailbox</Text>
-      <Text fontSize="$3" color="$colorPress">
-        AI agents you connected from Claude, Grok Bot or another app pass work to each other here. Each message is sealed to the agent it is
-        for and deleted a week after it is read, so the contents are never shown here — your agents keep their own records. An agent you
-        share into a project with another company can also pass work to that company’s agents; that company’s AI provider reads what is sent to them.
-      </Text>
+      <Text fontSize="$5" fontWeight="700" color="$color">Connected AIs</Text>
+      <Text fontSize="$3" color="$textSecondary">Each AI does only what you allowed. Stop one and it loses access straight away.</Text>
       {error ? <Text fontSize="$3" color="$textDanger" role="alert" testID="mailbox-error">{error}</Text> : null}
       {!data && !error ? <Spinner /> : null}
       {data ? (
@@ -126,10 +147,15 @@ export function MailboxSection() {
                             <Button size="$3" chromeless onPress={() => setRenaming(null)} testID={`mailbox-cancel-${a.id}`}>Cancel</Button>
                           </XStack>
                         ) : (
-                          <Text color="$color" fontWeight="700">{a.name}</Text>
+                          <XStack gap="$2" alignItems="center" flexWrap="wrap">
+                            <Text color="$color" fontWeight="700">{a.name}</Text>
+                            {a.readsPlans ? <Chip tone="reads">Reads plans</Chip> : null}
+                            {ROLE_LABEL[a.role] ? <Chip tone="works">{ROLE_LABEL[a.role]!}</Chip> : null}
+                          </XStack>
                         )}
-                        <Text color="$colorPress" fontSize="$3">
-                          {ROLE_LABEL[a.role]} · connected {new Date(a.connectedAt).toLocaleDateString()}
+                        <Text color="$textSecondary" fontSize="$3" testID={`mailbox-reading-${a.id}`}>{reading(a)}</Text>
+                        <Text color="$textSecondary" fontSize="$3">
+                          Connected {new Date(a.connectedAt).toLocaleDateString()}
                           {a.lastUsedAt ? ` · last active ${new Date(a.lastUsedAt).toLocaleString()}` : ''}
                         </Text>
                       </YStack>
@@ -148,11 +174,18 @@ export function MailboxSection() {
                 ))}
               </YStack>
             ) : (
-              <Text padding="$4" color="$colorPress" fontSize="$3" testID="mailbox-empty">
-                No agents connected. Add Oriva as a connector in Claude or Grok Bot, and choose what each agent does when it asks.
+              <Text padding="$4" color="$textSecondary" fontSize="$3" testID="mailbox-empty">
+                No AI connected. Add Oriva as a connector in Claude, ChatGPT or Grok Bot, and choose what it may do when it asks.
               </Text>
             )}
           </Card>
+          {connected.some((c) => c.role !== 'reader') ? (
+            <Text fontSize="$3" color="$textSecondary" testID="mailbox-how-work-passes">
+              AIs that pass work send it to each other through your agent mailbox. Each message is sealed to the agent it is for and deleted a week
+              after it is read, so the contents are never shown here — your agents keep their own records. An agent you share into a project with
+              another company can also pass work to that company’s agents; that company’s AI provider reads what is sent to them.
+            </Text>
+          ) : null}
           {data.activity.length ? (
             <Card padding="none">
               <YStack testID="mailbox-activity">
@@ -161,7 +194,7 @@ export function MailboxSection() {
                     {i > 0 ? <Separator /> : null}
                     <YStack padding="$4" gap="$1">
                       <Text color="$color">{KIND_LABEL[m.kind]} from {m.from} to {m.to}</Text>
-                      <Text color="$colorPress" fontSize="$3">
+                      <Text color="$textSecondary" fontSize="$3">
                         {new Date(m.sentAt).toLocaleString()} · {m.readAt ? `read ${new Date(m.readAt).toLocaleString()}` : 'not read yet'}
                       </Text>
                     </YStack>

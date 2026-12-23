@@ -133,7 +133,8 @@ describe('JSON-RPC', () => {
     const { grok } = await pair();
     const res = (await handleRpc(grok, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })) as any;
     expect(res.result.protocolVersion).toBe('2025-03-26');
-    expect(res.result.instructions).toContain('You do the work');
+    expect(res.result.serverInfo.name).toBe('oriva');
+    expect(res.result.instructions).toContain('You do work');
     const unknown = (await handleRpc(grok, { jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as any;
     expect(unknown.result.protocolVersion).toBe('2025-06-18');
   });

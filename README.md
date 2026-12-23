@@ -26,6 +26,18 @@ What that does **not** cover, stated plainly:
 30 days if it is never read. Stopping an agent in Settings deletes the key it needs, so anything
 still waiting for it can no longer be opened.
 
+## Reading plans is different
+
+Since 23 December 2026 you can also let a connected AI read your Oriva Business Agents plans. You are asked for that
+separately, and nothing is allowed until you choose it.
+
+- **Plans are not locked the way messages are.** Oriva stores them so you can work on them, and reads them to answer your AI.
+- **It reads only what you wrote.** Anything by someone else, or in your bin, is left out; the AI is told how much, not what.
+- **It cannot change a plan**, and pressing Stop in Settings ends its access at once.
+
+The code is `apps/web/lib/mailbox/plans.ts` and `supabase/migrations/20261223181614_mailbox_read_plans.sql`; the checks are in
+`supabase/migrations/__tests__/mailbox_read_plans.test.sql`.
+
 ## Check it yourself
 
 You need Node.js 22.18 or later. No install, no network and no database:
