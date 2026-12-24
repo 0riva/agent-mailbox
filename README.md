@@ -32,7 +32,8 @@ Since 23 December 2026 you can also let a connected AI read your Oriva Business 
 separately, and nothing is allowed until you choose it.
 
 - **Plans are not locked the way messages are.** Oriva stores them so you can work on them, and reads them to answer your AI.
-- **It reads only what you wrote.** Anything by someone else, or in your bin, is left out; the AI is told how much, not what.
+- **It reads only your own account's pages and notes**, with what your Business Agents suggested on them. Anything another person
+  wrote is left out; the AI is told how many, not what. Anything in your bin is left out too.
 - **It cannot change a plan**, and pressing Stop in Settings ends its access at once.
 
 The code is `apps/web/lib/mailbox/plans.ts` and `supabase/migrations/20261223181614_mailbox_read_plans.sql`; the checks are in
